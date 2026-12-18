@@ -1,20 +1,144 @@
-const escapeHtml=(str)=>String(str||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const safe=(x,n=2000)=>String(x??'').trim().slice(0,n);
-const validEmail=x=>/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x);
-export async function onRequestPost({request,env}){
-  const type=request.headers.get('content-type')||'';
-  if(!type.includes('application/json'))return Response.json({error:'Invalid request.'},{status:415});
-  let data;try{data=await request.json()}catch{return Response.json({error:'Invalid submission.'},{status:400})}
-  const name=safe(data.name,120),email=safe(data.email,180),phone=safe(data.phone,70),message=safe(data.message,4000);
-  if(data.website)return Response.json({success:true});
-  if(!name||(!email&&!phone)||!message||email&&!validEmail(email))return Response.json({error:'Please enter your name, a valid email or phone number, and your project details.'},{status:400});
-  if(!env.RESEND_API_KEY)return Response.json({error:'Contact form is not configured yet. Please call or email us directly.'},{status:503});
-  const fields=[['Name',name],['Email',email||'Not provided'],['Phone',phone||'Not provided'],['Property type',safe(data.propertyType,80)],['Project type',safe(data.projectType,180)],['Project location',safe(data.location,180)],['Timeline',safe(data.timeline,100)],['Project details',message]];
-  const html=`<div style="font-family:Arial,sans-serif;max-width:640px;margin:0 auto;padding:25px;color:#202a24"><h1 style="font-size:24px">New Boudreau Carpentry enquiry</h1>${fields.map(([k,v])=>`<div style="border-bottom:1px solid #e7e7e7;padding:12px 0"><div style="font-size:11px;letter-spacing:1px;color:#777;text-transform:uppercase">${escapeHtml(k)}</div><div style="margin-top:5px;white-space:pre-wrap">${escapeHtml(v)}</div></div>`).join('')}<p style="margin-top:25px"><a href="${email?'mailto:'+encodeURIComponent(email):'#'}" style="background:#25362a;color:white;padding:12px 18px;text-decoration:none;border-radius:4px">${email?'Reply to customer':'No email provided'}</a> ${phone?`<a href="tel:${escapeHtml(phone.replace(/[^+\d]/g,''))}" style="background:#3d7047;color:white;padding:12px 18px;text-decoration:none;border-radius:4px">Call customer</a>`:''}</p></div>`;
-  try{
-    const result=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:`Bearer ${env.RESEND_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify({from:env.CONTACT_FROM_EMAIL||'Boudreau Carpentry <emails@rtuino.com>',to:[env.CONTACT_TO_EMAIL||'stevenboudreau@gmail.com'],subject:'Website Enquiries',...(email?{reply_to:email}:{}),html})});
-    if(!result.ok){console.error('Resend failed',result.status,await result.text());return Response.json({error:'We could not send your message right now. Please call or email us directly.'},{status:502})}
-    return Response.json({success:true})
-  }catch(err){console.error('Contact submission error',err);return Response.json({error:'We could not send your message right now. Please call or email us directly.'},{status:502})}
+import emailTemplate from './contact-email-template.js';
+
+const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[char]));
+const safe = (value, max = 2000) => String(value ?? '').trim().slice(0, max);
+const validEmail = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+const phoneDigits = (value) => String(value ?? '').replace(/\D/g, '');
+const validPhone = (value) => {
+  const digits = phoneDigits(value);
+  return digits.length >= 7 && digits.length <= 15;
+};
+const phoneHref = (value) => {
+  const digits = phoneDigits(value);
+  if (String(value).trim().startsWith('+')) return `+${digits}`;
+  if (digits.length === 10) return `+1${digits}`;
+  if (digits.length === 11 && digits.startsWith('1')) return `+${digits}`;
+  return `+${digits}`;
+};
+const formatSubmittedAt = () => new Intl.DateTimeFormat('en-CA', {
+  dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Halifax',
+}).format(new Date()) + ' (Atlantic Time)';
+
+function buildActionButtons(email, phone) {
+  const cells = [];
+  if (email) {
+    const subject = encodeURIComponent('Re: Website inquiry');
+    cells.push(`<td class="action-cell" style="padding:0 10px 10px 0;"><a class="action-link" href="mailto:${escapeHtml(email)}?subject=${subject}" style="display:inline-block;padding:15px 23px;border-radius:8px;background:#3268e9;color:#ffffff;font-size:14px;font-weight:700;text-decoration:none;">Reply by email &rarr;</a></td>`);
+  }
+  if (phone) {
+    cells.push(`<td class="action-cell" style="padding:0 0 10px;"><a class="action-link" href="tel:${escapeHtml(phoneHref(phone))}" style="display:inline-block;padding:15px 23px;border-radius:8px;background:#16845b;color:#ffffff;font-size:14px;font-weight:700;text-decoration:none;">Call customer &rarr;</a></td>`);
+  }
+  return `<table role="presentation" class="action-table" cellpadding="0" cellspacing="0" border="0"><tr class="action-row">${cells.join('')}</tr></table>`;
 }
-export function onRequestGet(){return new Response('Method Not Allowed',{status:405,headers:{Allow:'POST'}})}
+
+export async function onRequestPost({ request, env }) {
+  if (!(request.headers.get('content-type') || '').includes('application/json')) {
+    return Response.json({ error: 'Invalid request.' }, { status: 415 });
+  }
+
+  let data;
+  try { data = await request.json(); }
+  catch { return Response.json({ error: 'Invalid submission.' }, { status: 400 }); }
+
+  const name = safe(data.name, 120);
+  const email = safe(data.email, 180);
+  const phone = safe(data.phone, 70);
+  const message = safe(data.message, 4000);
+
+  if (data.website) return Response.json({ success: true });
+
+  if (!name || !message || (!email && !phone) ||
+      (email && !validEmail(email)) || (phone && !validPhone(phone))) {
+    return Response.json({
+      error: 'Please enter your name, a valid email or phone number, and your project details.',
+    }, { status: 400 });
+  }
+
+  if (!env.RESEND_API_KEY) {
+    return Response.json({
+      error: 'Contact form is not configured yet. Please call or email us directly.',
+    }, { status: 503 });
+  }
+
+  const projectType = safe(data.projectType, 180) || 'General inquiry';
+  const details = [
+    ['Property type', safe(data.propertyType, 80)],
+    ['Project type', safe(data.projectType, 180)],
+    ['Project location', safe(data.location, 180)],
+    ['Ideal timeline', safe(data.timeline, 100)],
+  ].filter(([, value]) => value);
+
+  const fullMessage = [
+    ...details.map(([label, value]) => `${label}: ${value}`),
+    ...(details.length ? ['', 'Project details:'] : []),
+    message,
+  ].join('\n');
+
+  const actionsHtml = buildActionButtons(email, phone);
+  const replacements = {
+    '{{BUSINESS_NAME}}': 'Boudreau Carpentry',
+    '{{WEBSITE_NAME}}': 'boudreaucarpentry.ca',
+    '{{CUSTOMER_NAME}}': escapeHtml(name),
+    '{{CUSTOMER_EMAIL}}': escapeHtml(email || 'Not provided'),
+    '{{CUSTOMER_PHONE}}': escapeHtml(phone || 'Not provided'),
+    '{{SUBJECT}}': escapeHtml(projectType),
+    '{{MESSAGE_HTML}}': escapeHtml(fullMessage).replace(/\r?\n/g, '<br>'),
+    '{{CONTACT_ACTIONS_HTML}}': actionsHtml,
+    '{{SUBMITTED_AT}}': escapeHtml(formatSubmittedAt()),
+  };
+  const html = Object.entries(replacements).reduce(
+    (output, [token, value]) => output.replaceAll(token, value),
+    emailTemplate,
+  );
+  const text = [
+    'New Boudreau Carpentry website enquiry',
+    '',
+    `Name: ${name}`,
+    `Email: ${email || 'Not provided'}`,
+    `Phone: ${phone || 'Not provided'}`,
+    `Subject: ${projectType}`,
+    ...details.map(([label, value]) => `${label}: ${value}`),
+    '',
+    'Message:',
+    message,
+    '',
+    `Received: ${formatSubmittedAt()}`,
+  ].join('\n');
+
+  try {
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${env.RESEND_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: env.CONTACT_FROM_EMAIL || 'Boudreau Carpentry <emails@rtuino.com>',
+        to: [env.CONTACT_TO_EMAIL || 'stevenboudreau@gmail.com'],
+        subject: 'Website Enquiries',
+        ...(email ? { reply_to: email } : {}),
+        html,
+        text,
+      }),
+    });
+
+    if (!response.ok) {
+      console.error('Resend failed', response.status, await response.text());
+      return Response.json({
+        error: 'We could not send your message right now. Please call or email us directly.',
+      }, { status: 502 });
+    }
+    return Response.json({ success: true });
+  } catch (error) {
+    console.error('Contact submission error', error);
+    return Response.json({
+      error: 'We could not send your message right now. Please call or email us directly.',
+    }, { status: 502 });
+  }
+}
+
+export function onRequestGet() {
+  return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
+}
