@@ -56,7 +56,7 @@ export async function onRequestPost({ request, env }) {
     }, { status: 400 });
   }
 
-  if (!env.RESEND_API_KEY) {
+  if (!env.RESEND_API_KEY || !env.CONTACT_TO_EMAIL) {
     return Response.json({
       error: 'Contact form is not configured yet. Please call or email us directly.',
     }, { status: 503 });
@@ -116,7 +116,7 @@ export async function onRequestPost({ request, env }) {
       },
       body: JSON.stringify({
         from: env.CONTACT_FROM_EMAIL || 'Boudreau Carpentry <emails@rtuino.com>',
-        to: [env.CONTACT_TO_EMAIL || 'stevenboudreau@gmail.com'],
+        to: [env.CONTACT_TO_EMAIL],
         subject: 'Website Enquiries',
         ...(email ? { reply_to: email } : {}),
         html,
