@@ -79,7 +79,7 @@ export async function onRequestPost({ request, env }) {
   const actionsHtml = buildActionButtons(email, phone);
   const replacements = {
     '{{BUSINESS_NAME}}': 'Boudreau Carpentry',
-    '{{WEBSITE_NAME}}': 'boudreaucarpentry.ca',
+    '{{WEBSITE_NAME}}': 'Boudreau Carpentry website',
     '{{CUSTOMER_NAME}}': escapeHtml(name),
     '{{CUSTOMER_EMAIL}}': escapeHtml(email || 'Not provided'),
     '{{CUSTOMER_PHONE}}': escapeHtml(phone || 'Not provided'),
